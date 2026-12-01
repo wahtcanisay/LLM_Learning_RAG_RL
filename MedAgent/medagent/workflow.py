@@ -1,5 +1,5 @@
 from typing import Protocol
-
+from .trace import TraceStore
 from .contracts import (
     SearchTask,
     SearchResult,
@@ -7,6 +7,7 @@ from .contracts import (
     SearchCycleResult,
     VerificationVerdict,
     CycleStatus,
+    TraceEvent,
 )
 from .prompts import build_search_prompt
 
@@ -27,6 +28,9 @@ def run_search_cycle(
         max_retries: int = 2,
         *,
         initial_search_hint: str = "",
+        # TraceStore 为Harness运行记录器
+        trace_store : TraceStore | None = None,
+        run_id :str | None = None
 ) -> SearchCycleResult:
     """执行搜索、验证和按反馈重试，返回本轮循环的最终状态。"""
 
@@ -41,6 +45,31 @@ def run_search_cycle(
     feedback = None
     attempts = 0
 
+    def record_verifier_transition(state_after: str) -> None:
+        # 传入 trace_store 时，记录本轮审查结束后进入的状态。
+        if trace_store is None:
+            return 
+        if run_id is None:
+            raise ValueError("run_id is required when trace_store is provided")
+
+        trace_store.append(
+            TraceEvent(  # 追加到 events.jsonl 的一条记录
+                # 本次运行和审查轮次
+                run_id=run_id, 
+                sequence=f"verifier-{attempts}", 
+                # 记录谁完成审查、流程接下来去哪。
+                actor="Verifier",
+                state_before="VERIFYING",
+                state_after=state_after,
+                # 调用、用量、引用和错误信息暂留空。
+                call_ids=None,
+                usage=None,
+                input_refs=(),
+                output_refs=(),
+                error=None,
+            )
+        )
+        
     for attempt in range(max_retries):
 
         # 拼接新一轮query
@@ -56,16 +85,20 @@ def run_search_cycle(
         search_result = searchagent.run(task=seach_task)
         attempts += 1
         verification = verifier.verify(search_result)
-
-        # 通过验证后立即结束循环。
+        
+        # 审查通过后结束循环。接线时在返回前记录 VERIFIED。
         if verification.verdict == VerificationVerdict.PASS:
-                    return SearchCycleResult(
-                        status=CycleStatus.VERIFIED,
-                        search=search_result,
-                        verification=verification,
-                        attempts=attempts,
-                        reason="verified",
-                    )
+
+            # 结果结构化保存为jsonl（）
+            record_verifier_transition("VERIFIED")
+
+            return SearchCycleResult(
+                status=CycleStatus.VERIFIED,
+                search=search_result,
+                verification=verification,
+                attempts=attempts,
+                reason="verified",
+            )
         
         elif verification.verdict == VerificationVerdict.ABSTAIN:
             # 验证器无法确认时停止搜索，并保留当前结果。
@@ -97,6 +130,9 @@ def run_search_cycle(
             # endregion
             current_hint = retry_hint
             feedback = verification.failure_codes
+
+            # 记录retry结构化保存为jsonl
+            record_verifier_transition("RETRYING")
             
         else:
             # 未知判定不能被静默忽略。

@@ -253,6 +253,7 @@ UserRequest/RunResult/FinalAnswer/EvalCase 等只在完整编排或评测消费�
 现有 run_search_cycle 和 trace 函数保持原样。待完整分支具备后新增：
 
 - `run(request, services, config) -> RunResult`：创建本次 trace、局部运行数据和总额度；执行预检/Planner/路由；SEARCH 调现有 cycle，其他路由按冻结政策走 Generator；最终调用 TraceStore.finish。services 是装配好的普通依赖，不是容器框架。
+- 正式接线时，workflow trace 与 DSH 会话共用同一个 `run_id`。在 `manifest.json` 中记录本次 DSH 会话日志目录及实际传给 Planner、Verifier 的 `session_id`。验收时，从 `events.jsonl` 的 `run_id` 找到运行清单，再按目录和会话 ID 定位两份本地对话。模型回复原文留在 DSH 会话日志中，公开状态事件只记录流程所需的信息。
 - `transition(context, target, cause) -> TraceEvent`：只有实际出现多分支状态后才加入；用一个允许边表检查前后状态，写现有 TraceEvent，终态不再推进。不写状态机基类、回调注册或恢复引擎。
 - 原计划 `finish(context,...)` 暂不单独实现：先在 run 一个出口完成投影、生成、产物保存；只有实际重复才抽函数。
 
