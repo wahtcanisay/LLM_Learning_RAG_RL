@@ -20,7 +20,7 @@
 | P0-a | 固定 DSH 上游版本与职责边界 | 完成 | `UPSTREAM.lock`、`docs/decisions/dsh-boundary-validation.md` |
 | P0-b | Python SDK → DSH runtime → 假 DeepSeek 单角色回复 | 完成 | 本机抓包、`turn/end`、usage=17/9/26 |
 | P0-c1 | 正式 RoleRunner 的 fake backend 边界 | 完成 | `tests/test_role_runner.py`；9 tests passed |
-| P0-c2 | Planner/Verifier 真实 DSH 独立上下文 | 后续集成 | 需要双请求抓包，不由 fake 测试代替 |
+| P0-c2 | Planner/Verifier 真实 DSH 独立上下文 | 本地抓包通过 | 本地 `sdk-minimal` 对假服务的实际消息隔离与同进程续写通过；重启续接旧 ID 未通过 |
 | P0-d | 401、503、挂起与真实线程清理 | 后续集成 | 需要真实 DSH 请求次数和进程清理证据 |
 | P0-e | 一次短真实 DeepSeek 调用 | 未运行 | 会产生 API 费用，接入前提醒用户 |
 | P1-a | Plan/SafetyResult 与 validate_plan | 完成 | `tests/test_contracts.py`；13项新测试，全回归26 passed |
@@ -30,13 +30,74 @@
 | P2-c | 公共审计 trace | 完成 | redact、start、append、finish、replay；全量56 tests passed |
 | P2-d | 完整 workflow 状态机 | 等待依赖 | DIRECT/EMERGENCY/Generator 具备后再实现；当前不写空迁移表 |
 | P3 | retrieval / 本地 SearchAgent / planning / verification | 假后端闭环及真实搜索单题已验，待正式接线 | 真实 3B 已验带提示输入、BM25 证据回填与终答动作，Planner/Verifier 整体仍用假后端验收 |
-| P4～P6 | evaluation、V1/V2 实验 | 未开始 | 见工程架构书与实验书 |
+| P4 | 动态搜索的评测入口 | 5 题历史轨迹批跑已验收 | 逐题运行、判分与结果落盘通过；新生成的 3B + BM25 批跑待验 |
+| P5～P6 | 长期记忆、V2 实验 | 未开始 | 见工程架构书与实验书 |
+
+## 当前编码任务
+
+- 2026-12-03：正式单题入口的 `SEARCH` 路径和两条弃答事件路径均已通过 CPU 验收。下一步在正式单题入口接入现有 `TraceStore`，把单题最终结果落盘。真实服务接线留到最后阶段。
+- 2026-11-24：按用户决定跳过 B1 固定检索对照，当前主线不实现 `SearchAgent.answer_fixed()`。评测代码交由 Codex 实现。逐题运行、离线判分和落盘已通过 5 题回放；等显卡空闲后用同一入口验收实时生成。
 
 ## 后端联调待办
 
-- [ ] 实跑新版 `workflow.py` 的自动补搜。用真实 3B 和 BM25 核对补搜时实际送入模型的 token，并检查新证据回传给 Verifier。Python 层的完整消息和新证据已通过模拟联调。
+- [x] 实跑新版 `workflow.py` 的自动补搜。真实 3B 和 BM25 已验收两次尝试的实际输入与各自证据，Verifier 回复用本地脚本提供。
 
 ## 已完成记录
+
+### 2026-12-03：正式单题入口验收与弃答日志复测
+
+- CMD 的 `ver` 恢复正常。用本地假 Planner、搜索替身和预设 Verifier 验收当前工作区的 `run_question()`。Planner 提示进入首轮，Verifier 的补搜提示进入第二轮，入口返回 `VERIFIED` 和第二轮结果。尚未接入的 `DIRECT` 明确报错，搜索和验证未被调用。
+- 从 MedAgent 目录执行 `set "PYTHONPATH=%CD%;%CD%\tests" && python .runtime\check_run_question_20261203.py`，退出 0。Workflow、Planner、RoleRunner、Verifier 和 TraceStore 的 48 项既有单测通过。未使用 GPU 或外部服务。
+- `python -m unittest discover -s tests -p test_verifier_trace.py -v` 中直接弃答子用例通过，补搜用尽子用例报 `duplicate event sequence`。首轮 `RETRY` 提前写入 `ABSTAINED`，随后又写 `RETRYING`，两条事件使用了同一个序号。
+- 将 `ABSTAINED` 移入补搜次数用尽的分支后，重跑弃答专项退出 0。回读 `events.jsonl` 确认直接弃答只写 `ABSTAINED`，补搜用尽依次写 `RETRYING → ABSTAINED`，两个事件序号不同。另有 Workflow、Verifier、TraceStore 共 35 项单测通过，正式入口的本地替身验收复跑通过。
+
+### 2026-12-01：Verifier 补搜与通过事件落盘验收
+
+- 从 MedAgent 目录执行 `scripts\run_dsh_smoke.cmd retry .runtime\dsh_trace_retry_20261201`，退出 0。试跑创建 `TraceStore` 后注入 `run_search_cycle()`。回读 `events.jsonl` 确认同一 run 依次记录 `verifier-1: VERIFYING → RETRYING` 和 `verifier-2: VERIFYING → VERIFIED`。命令结果及日志位于 `.runtime/dsh_trace_retry_20261201/`。使用本机假服务和合成搜索结果。
+- Trace、Verifier 和 Workflow 共 35 项单测通过。额外检查确认，直接 `ABSTAIN` 和补搜额度耗尽都返回了 `ABSTAINED`，但缺少最终事件。两次 `RETRY` 用尽额度时，当前记录只有第一轮的 `RETRYING`。
+
+### 2026-11-27：Planner、搜索和 Verifier 同题试跑
+
+- 从 MedAgent 目录执行 `scripts\run_dsh_smoke.cmd retry .runtime\dsh_plan_search_verify_20261127_passed`，退出 0。三条本地 DSH 请求，两份会话日志。Planner 的搜索提示进入首轮搜索，Verifier 的补搜提示和失败原因进入第二轮搜索。第二次审查带首轮 `RETRY` 和新候选、新证据，最终得到 `VERIFIED`。模型回复和搜索结果均为合成，运行未用 GPU 或外部服务。
+- 核对 Planner 和 Verifier 的请求消息隔离，所有请求均无模型可调用工具。抓包与摘要位于 `.runtime/dsh_plan_search_verify_20261127_passed/`。Windows 下 DSH 会话路径可能超过 260 字符，试跑用长路径前缀读取会话日志。
+- DSH、Planner、RoleRunner 和 Verifier 共 22 项单测通过；现有 TraceStore 21 项单测通过，业务调用还未接入。
+
+### 2026-11-27：本地 Verifier 补搜续话验收
+
+- 原先每轮独立创建 DSH，用同一 Verifier ID 发第二轮时返回 `session already exists`。试跑把同一 DSH 后端留到搜索循环结束，并复用一个 Verifier 会话 ID。
+- 从 MedAgent 目录执行 `scripts\run_dsh_smoke.cmd retry .runtime\dsh_retry_20261127_shared`，退出 0。本地 SDK 对假服务发出两条请求并写出一份会话日志。首轮固定回 `RETRY`，补搜输入收到提示，第二轮请求携带首轮判定并追加新的答案和证据，固定回 `PASS`。请求未暴露模型工具。抓包和摘要在 `.runtime/dsh_retry_20261127_shared/`。
+- DSH、RoleRunner 和 Verifier 共 20 项单测通过。此次生命周期管理写在试跑脚本内。真实场景的启动入口和模型联调留到最后阶段。
+
+### 2026-11-27：正式 Planner 入口接通本地 DSH
+
+- 通过实际的 `create_backend()` 和 `RoleRunner` 运行 `plan_request()`。本机假服务收到一条请求，系统提示、原题和风险下限与预期一致，模型工具为空。返回的 `SEARCH` 成功转换成 `Plan`。Planner 单测 2 项通过。
+- 验收命令在 MedAgent 目录执行：`set "PYTHONPATH=%CD%;%CD%\.deps\dsh-pinned-files\python\sdk\src;%CD%\.deps\dsh-pinned-files\python\sdk-runtime\src" && set "DSH_RUNTIME_MODE=node" && python .runtime\check_planner_backend_20261127.py`。抓包与结果在 `.runtime/planner_backend_20261127_44ef02bc/`。使用 CPU 和本机假服务。
+
+### 2026-11-24：本地 sdk-minimal 角色隔离与会话验收
+
+- 在 MedAgent 目录执行 `scripts\run_dsh_smoke.cmd sessions .runtime\dsh_sessions_20261124_local`，退出 0。三个真实 DSH 请求只发本机假服务。Planner 和 Verifier 的系统提示、用户消息互不混入；同一进程的 Planner 追问携带原用户消息和本轮以前的助手回复。三个请求均无模型工具，每次假服务 usage=26。原有 DSH 单元测试 4 项通过。
+- 两份会话 JSONL 落盘。重启运行时后复用旧 Planner ID，现有 SDK 接口返回 `session already exists`，没有发出第四条模型请求。抓包、会话文件及汇总保存在 `.runtime/dsh_sessions_20261124_local/`。用户确定继续使用当前本地 `sdk-minimal` 组合，详见 `docs/decisions/dsh-boundary-validation.md`。未接外部 DeepSeek。
+
+### 2026-11-24：5 题历史轨迹批跑与落盘
+
+- 新增 `scripts/run_evaluation_smoke.py`。从已核对 SHA256 的 Top32 SFT 历史 dev 轨迹取文件顺序前 5 题，逐题用当前 SearchAgent 回放已存模型动作与证据，Verifier 仅执行空答案结构检查。判分和输出同样走现有评测模块。
+- 在仓库根目录运行 `python tmp\docker_medsearch.py --log MedAgent\.runtime\evaluation_batch_replay_20261124.log env CUDA_VISIBLE_DEVICES= python MedAgent/scripts/run_evaluation_smoke.py --count 5 --out MedAgent/.runtime/evaluation_batch_replay_20261124`，退出 0。回读 `predictions.jsonl` 确认题号、答案与原档案顺序相同，5 条均落盘，精确匹配 1/5。此为工程回放，并非新推理成绩或正式评测。
+- GPU 正运行 2,000 题 OPD 训练，预检空闲 13,750 MiB，既有同配置试跑整卡采样峰值 32,116 MiB。保留脚本 `--live` 分支供后续实跑，本次未启动新模型推理或 DSH。
+
+### 2026-11-24：离线答案判分验收
+
+- `score_answer()` 只统一大小写与空白，再和允许的参考答案逐一精确匹配。`score_evaluation()` 按题号查参考答案、记录逐题是否正确，并用全部题目作为分母。Verifier 放行的答案仍需匹配；弃答和失败计错；缺标签报错。
+- 模拟结果覆盖通过且答对、通过但答错、弃答和执行失败。手算 1/4 与代码一致。`python tmp\docker_medsearch.py --log MedAgent\.runtime\evaluation_scoring_20261124.log env CUDA_VISIBLE_DEVICES= PYTHONPATH=MedAgent python -m unittest discover -s MedAgent/tests`，Docker CPU 82 项通过，退出 0。尚未执行真实批量推理。
+
+### 2026-11-24：逐题评测入口验收
+
+- `evaluation.py::run_evaluation(cases, run_question)` 按原顺序逐题运行，只传题干，并记录 `id`、状态、答案、尝试次数和结束原因。弃答和执行失败均保留，执行失败的尝试次数记为未知。
+- 三题模拟覆盖检索超时、Verifier 弃答、补搜后通过。确认超时后继续下一题，参考答案未进入流程，只有通过题带答案。`python tmp\docker_medsearch.py --log MedAgent\.runtime\evaluation_entry_20261124.log env CUDA_VISIBLE_DEVICES= PYTHONPATH=MedAgent python -m unittest discover -s MedAgent/tests -v`，Docker CPU 79 项通过，退出 0。
+
+### 2026-11-23：真实 3B + BM25 自动补搜验收
+
+- 以已推送的 `e0ef25f` 为基线，在仓库根目录运行 `python tmp\docker_medsearch.py --log MedAgent\.runtime\automatic_retry_live_20261123.log env VLLM_WSL2_ENABLE_PIN_MEMORY=1 python MedAgent/.runtime/check_planned_live_bm25.py --live --auto-retry`，退出 0。沿用样本 `medical-o1-verifiable:18322`、Top32 SFT `checkpoint-1000`、BF16、seed 42、温度 0 和 Top-3 BM25。
+- 首轮实际送入 211 tokens。Verifier 本地预设 `RETRY` 后，workflow 自动发起补搜，补搜首条真实 vLLM 输入为 215 tokens，与「原指令 + 原题 + 新提示」精确匹配。两次均检索一回、各三段证据进入各自的续写，Verifier 收到的答案与证据均与当前尝试一致。预设的第二个 `ABSTAIN` 让流程在两次尝试结束。3B 候选为 `visual loss` 和 `cranial nerve palsies`，均未精确命中该题标签，预设 Verifier 判定不作为模型评分。
 
 ### 2026-11-23：自动补搜消息与测试迁移
 

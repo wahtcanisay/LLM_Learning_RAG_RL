@@ -2607,3 +2607,37 @@ User requested pause until 2026-10-28 03:00 Asia/Shanghai. Packet 1 released 4; 
 复核中，23658 因检索只列出多个运动障碍而缺少鉴别关系隔离；23686 因题面未明确选择含钾或不含钾的阴离子间隙公式而隔离；23739 降为 E2，因窗口未提供宠物接触的鉴别关系，但实际检索支持中间关系、答案正确且原评分接受，符合 RL 条件。
 
 按用户此前“先审原始数据三百条”完成此次范围并暂停；可从第二包指针及本批账本继续。未开启定时任务。
+
+## 2026-11-18：MedAgent Planner 业务入口验收通过
+
+- `plan_request()` 使用真实 `RoleRunner` 与假后端验收，合法 `SEARCH` 转为 `Plan`，低于风险下限的回复被拒绝。专项 2 项和相关回归 24 项通过。命令及验收范围见 `MedAgent/PROGRESS.md`。
+
+## 2026-11-23：MedAgent 带 Planner 提示的搜索闭环通过单题验收
+
+- 修正 `build_search_prompt()` 中 `Question:` 的分隔空格。Planner → SearchAgent → EvidenceVerifier 使用合成单题与假后端串通，Docker CPU 回归 78 项通过。命令、输入、输出和日志见 `MedAgent/PROGRESS.md`。下一步用现有 SFT 和 BM25 验证带提示的实际模型输入。
+- Docker CPU 已核对真实 Qwen tokenizer，历史消息 202 tokens、新消息带提示 211 tokens。随后真实 3B + BM25 单题退出 0，模型生成搜索词、3 段证据进入第二轮、终答标签闭合。候选与 dev 标签不匹配。详见 `MedAgent/PROGRESS.md`。
+- 由 Codex 代演 Planner 和 Verifier，按首轮证据判 `RETRY`，手动补搜一次。证据更相关，模型改答 `cranial nerve palsies`，仍未给出所需的具体发现，人工终态 `ABSTAIN`。DeepSeek 未接入。
+- 自动补搜现已由 `run_search_cycle()` 重新组装原题、指令和新提示。旧测试已迁移，模拟 `RETRY → PASS` 确认 Verifier 只收到本轮证据，Docker CPU 78 项通过。真实 3B 自动补搜待联调。
+- `e0ef25f` 已推送。随后真实 3B 与 BM25 自动补搜单题退出 0，两次输入和 Verifier 所见证据均核对通过。Verifier 回复由本地脚本预设，未接 DeepSeek。运行证据见 `MedAgent/PROGRESS.md`。
+
+## 2026-11-24：MedAgent 逐题评测入口验收
+
+- 跳过 B1 固定检索对照。`run_evaluation()` 已用三道模拟题验收，保留超时、弃答、通过各一条，只传题干给单题流程。Docker CPU 回归 79 项通过；判分和真实批量推理待接。命令与日志见 `MedAgent/PROGRESS.md`。
+- 离线判分已实现，按题号和参考答案精确匹配，保留弃答、失败在总分母。模拟四题的 1/4 与手算一致，Docker CPU 回归 82 项通过。真实题集批跑与落盘待接。
+- 使用 Top32 SFT 历史轨迹在 Docker CPU 顺序回放 5 题，结果全部保存，精确匹配 1/5。2,000 题 OPD 训练在跑，真实生成的批跑仍待验证。命令和产物见 MedAgent 的工程进度。
+- 本地 `sdk-minimal` 对假服务的 Planner/Verifier 抓包确认会话隔离和同进程续写；重启后复用旧会话 ID 被 SDK 拒绝。继续使用已下载的本地组合。命令和产物见 `MedAgent/PROGRESS.md`。
+
+## 2026-11-27：MedAgent 正式 Planner 入口接通本地 DSH
+
+- `plan_request()` 经 `RoleRunner` 和实际 `create_backend()` 到达本机假服务。抓包核对一条请求的系统提示、原题和风险下限，返回 `SEARCH` 成功转换为 `Plan`。Planner 单测 2 项通过。命令和产物见 `MedAgent/PROGRESS.md`。
+- Verifier 在同一个本地 DSH 后端和会话里走完 `RETRY → PASS`。第二轮请求包含旧判定和新证据。试跑使用合成搜索结果和假服务，真实场景接线留到最后阶段。命令和抓包位置见 `MedAgent/PROGRESS.md`。
+- Planner 与 Verifier 已通过同一题的本地试跑。三条请求、两份会话日志。首次搜索收到 Planner 提示，补搜收到 Verifier 提示，二次验收保留同角色前文。下一步把两轮判定接入已有的 `TraceStore`。
+
+## 2026-12-01：MedAgent Verifier 补搜与通过事件落盘验收
+
+- 本地试跑回读到 `RETRYING → VERIFIED` 两条事件，Trace、Verifier 和 Workflow 共 35 项单测通过。直接弃答、补搜额度耗尽的最终事件仍缺失。下一步在两处返回之前记录 `ABSTAINED`。命令和日志见 `MedAgent/PROGRESS.md`。
+
+## 2026-12-03：MedAgent 正式单题入口验收
+
+- CMD 恢复，正式入口 `run_question()` 的 `SEARCH` 路径已用本地替身验收，Planner 提示进入首轮搜索，补搜后返回 `VERIFIED`。相关既有单测 48 项通过。弃答专项发现普通 `RETRY` 重复记录同一序号的问题，下一步把 `ABSTAINED` 移入次数耗尽的分支。命令和结果见 `MedAgent/PROGRESS.md`。
+- 修正记录位置后，两条弃答路径均通过落盘复验，另外 35 项相关单测和正式入口的本地替身复验通过。下一步在正式单题入口保存最终结果。

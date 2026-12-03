@@ -6,18 +6,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
+from typing import Callable
 
 
 PLANNER_JSON = '{"route":"SEARCH","search_query":"aspirin evidence"}'
 
 
 class State:
-    def __init__(self, mode: str, capture: Path, delay: float) -> None:
+    def __init__(self, mode: str, capture: Path, delay: float,
+                 response: Callable[[dict], str] | None = None) -> None:
         self.mode = mode
         self.capture = capture
         self.delay = delay
         self.requests = 0
         self.lock = Lock()
+        self.response = response
 
     def record(self, request: object) -> int:
         with self.lock:
@@ -49,12 +52,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":{"message":"synthetic smoke error"}}')
             return
 
+        content = self.server.state.response(request) if self.server.state.response else PLANNER_JSON
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         chunks = [
-            {"id": "smoke", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": PLANNER_JSON}, "finish_reason": None}]},
+            {"id": "smoke", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": None}]},
             {"id": "smoke", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         ]
         if mode != "missing-usage":

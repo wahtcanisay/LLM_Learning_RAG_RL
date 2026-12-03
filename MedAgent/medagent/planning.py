@@ -11,7 +11,7 @@ def plan_request(
     session_id: str,
     timeout_s: float,
 ) -> Plan:
-    """请求 Planner 并校验返回的计划。"""
+    """调用 Planner，校验回复并返回 Plan。"""
     planner_input = {
         "question": question,
         "risk_floor": safety.risk_floor.value,

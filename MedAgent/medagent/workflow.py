@@ -3,13 +3,19 @@ from .trace import TraceStore
 from .contracts import (
     SearchTask,
     SearchResult,
+    SafetyResult,
     VerificationResult,
     SearchCycleResult,
     VerificationVerdict,
     CycleStatus,
     TraceEvent,
+    Route,
 )
+
 from .prompts import build_search_prompt
+
+from .planning import plan_request
+from .role_runner import RoleRunner
 
 # 预留接口设计
 class SearchAgent(Protocol):
@@ -101,6 +107,9 @@ def run_search_cycle(
             )
         
         elif verification.verdict == VerificationVerdict.ABSTAIN:
+
+            record_verifier_transition("ABSTAINED")
+
             # 验证器无法确认时停止搜索，并保留当前结果。
             return SearchCycleResult(
                 status=CycleStatus.ABSTAINED,
@@ -111,8 +120,11 @@ def run_search_cycle(
             )
 
         elif verification.verdict == VerificationVerdict.RETRY:
+
             # 最后一轮仍要求重试时，直接以重试耗尽结束。
             if attempt == max_retries - 1:
+                record_verifier_transition("ABSTAINED")
+
                 return SearchCycleResult(
                     status=CycleStatus.ABSTAINED,
                     search=search_result,
@@ -140,3 +152,51 @@ def run_search_cycle(
             raise ValueError("unsupported verification verdict")
             # endregion
         
+
+def run_question(
+        question: str,
+        instruction: str,
+        *,
+        safety: SafetyResult,
+        runner: RoleRunner,
+        planner_session_id: str,
+        planner_timeout_s: float,
+        searchagent: SearchAgent,
+        verifier: Verifier,
+) -> SearchCycleResult:
+    """调用 Planner，并执行 SEARCH 路线的搜索与验证。
+
+    Args:
+        question: 当前题目的原始问题。
+        instruction: 传给 3B 模型的 Search-R1 搜索指令。
+        safety: 校验计划时使用的安全检查结果，包含风险下限。
+        runner: 执行 Planner 调用的 RoleRunner。
+        planner_session_id: 本次 Planner 调用的会话 ID。
+        planner_timeout_s: Planner 调用的超时秒数。
+        searchagent: 执行检索并生成候选答案的搜索组件。
+        verifier: 审查每轮候选答案和证据的验证组件。
+
+    Output:
+        SearchCycleResult: 搜索循环的最终结果，包含状态、搜索结果、
+        最后一次验证结果、尝试次数和结束原因。
+    """
+
+    # 调用planner进行规划
+    plan = plan_request(
+        question=question,
+        safety=safety,
+        runner=runner,
+        session_id=planner_session_id,
+        timeout_s=planner_timeout_s,
+    )
+
+    if plan.route is not Route.SEARCH:
+        raise NotImplementedError(f"Route {plan.route.value} is not wired yet")
+
+    return run_search_cycle(
+        question=question,
+        instruction=instruction,
+        searchagent=searchagent,
+        verifier=verifier,
+        initial_search_hint=plan.search_query,
+    )

@@ -270,8 +270,8 @@ UserRequest/RunResult/FinalAnswer/EvalCase 等只在完整编排或评测消费�
 | load_cases(path) | JSONL → 带 id/source/split/question/options/gold 的记录；拒绝重复 ID 和缺失必需字段 | 有效小集、重复 ID 报错 |
 | make_request(case) | 记录 → 仅 question/允许 options；按白名单建新对象 | gold/qrels/风险真值不进入推理 |
 | validate_splits(cases, history_manifest, dedup_report) | 核对现有 ID/规范化/近重复报告及数据用途；返回清单与未覆盖项 | 已知交叉题被发现；无语义报告不得称全面隔离 |
-| run_evaluation(cases, config, services) | 同题同顺序逐题调用实际基线，保存含失败的逐题结果 | 一题服务故障仍有记录，不能删除后改分母 |
-| score_answer(prediction, gold, task_type) | 选择题 ID/预先冻结 EM → 分数；弃答/执行失败计总体错误 | 小表手算一致；不以宽松 F1 代医学正确 |
+| run_evaluation(cases, run_question)（已实现） | 按原顺序逐题调用已装配的单题流程，只传题干，返回含通过、弃答和执行失败的逐题结果 | 一题服务故障仍有记录，不能删除后改分母 |
+| score_answer(prediction, references)、score_evaluation(rows, gold_by_id)（已实现） | 大小写和空白归一后的 EM；按题号关联参考答案；弃答/执行失败计总体错误 | 小表手算一致；缺参考答案报错；不以宽松子串或 F1 代医学正确 |
 | summarize(results, labels) | 汇总答案、完成率、检索数、耗时、已知 token；无标签/用量标 unknown | 无 qrels 不出 Recall/MRR，无安全标注不出安全率 |
 | write_report(report, out) | 保存 predictions.jsonl/metrics.json/report.md 与失败样例 | 不覆盖旧实验，保存实际分母/配置身份 |
 
@@ -304,6 +304,8 @@ UserRequest/RunResult/FinalAnswer/EvalCase 等只在完整编排或评测消费�
 到 P5 才扩 config、prompt 参数和 workflow 的记忆读取点；trace manifest 记录快照身份，RoleRunner 不管理写入。V2 的数据隔离、来源审批、总字节上限数值和 encoder 身份在第一次 10 题构建前冻结。不存在经验先验保证，不能宣称有记忆一定更准。
 
 ## 6. 基线和失败的统一口径
+
+2026-11-24 当前实施顺序：跳过 B1 固定检索对照，先把动态搜索的逐题评测入口写通。下方 B1 保留为历史对照定义。
 
 - B0：DeepSeek direct 离线能力参照，不等于部署 DIRECT 政策，不作 B1 检索单因素对照。
 - B1：固定一次检索 + 同一 3B 候选；B2：动态搜索但无语义验证返工；B3：语义审查 + 最多一次返工。B1/B2 保留最低结构/引用检查，仅标结构通过。

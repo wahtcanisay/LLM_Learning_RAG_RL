@@ -168,6 +168,23 @@ def extract_usage(events: list[dict[str, Any]]) -> Usage:
     # 没有任何 assistant/message 事件时，usage 仍然是未知。
     return unknown
 
+def create_backend(*, config, system_prompt):
+    """
+    创建dsh后端
+    """
+    from deepseek_harness import DeepSeekHarness
+
+    return DeepSeekHarness(
+        provider="deepseek-official",
+        model=config["model"],
+        cwd=str(config["workspace"]), #工作区
+        dsh_home=str(config["dsh_home"]), # 会话文件存放
+        profile="sdk-minimal", # dsh运行配置
+        patches=(str(config["patch_path"]),), # 启动文件, 这里会观点powershell以及bash, 以及关掉日志上床
+        base_url=config["base_url"],
+        api_key=config["api_key"],
+        env={"DSH_SYSTEM_PROMPT": system_prompt}, # 角色prompt
+    )
 
 class RoleRunner:
     """协调一次 planner 或 verifier 的 DSH 调用。"""
