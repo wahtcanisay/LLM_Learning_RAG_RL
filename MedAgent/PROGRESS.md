@@ -35,7 +35,7 @@
 
 ## 当前编码任务
 
-- 2026-12-03：正式单题入口的 `SEARCH` 路径和两条弃答事件路径均已通过 CPU 验收。下一步在正式单题入口接入现有 `TraceStore`，把单题最终结果落盘。真实服务接线留到最后阶段。
+- 2026-12-05：单题 CLI 与 `make_search_service()` 的装配已通过本地 DSH 联调。下一块是给正式命令接运行配置和本地 3B/BM25，使用本机假模型端点验收一题端到端运行。
 - 2026-11-24：按用户决定跳过 B1 固定检索对照，当前主线不实现 `SearchAgent.answer_fixed()`。评测代码交由 Codex 实现。逐题运行、离线判分和落盘已通过 5 题回放；等显卡空闲后用同一入口验收实时生成。
 
 ## 后端联调待办
@@ -43,6 +43,23 @@
 - [x] 实跑新版 `workflow.py` 的自动补搜。真实 3B 和 BM25 已验收两次尝试的实际输入与各自证据，Verifier 回复用本地脚本提供。
 
 ## 已完成记录
+
+### 2026-12-05：单题 CLI 服务装配和生命周期验收
+
+- 从 MedAgent 目录执行 `scripts\run_dsh_smoke.cmd retry .runtime\dsh_cli_assembly_20261205`，退出 0。试跑直接调用正式 CLI 和 `make_search_service()`，经本地 DSH 向假端点发出三次请求。Verifier 复用同一会话并看到首轮 `RETRY`，第二轮返回 `PASS`。清单中的两个角色会话 ID 与两份 DSH 日志目录对应。搜索结果由脚本提供。请求抓包、轨迹和结果摘要位于 `.runtime/dsh_cli_assembly_20261205/`。
+- 修正搜索构造函数的调用，并迁移 CLI 替身测试到上下文管理器。注入搜索异常后确认两个角色后端各关闭一次。相关本地回归共 78 项通过。直接模块启动仍需要配置装配，未使用真实收费端点、GPU 或 BM25。
+
+### 2026-12-05：SEARCH 单题 CLI 验收
+
+- 修正 `--quetion` 为 `--question`。从 MedAgent 目录执行 `python -m medagent.cli run --help`，确认参数名；直接运行单题命令会因尚未配置 `make_services` 明确退出，退出码 2。
+- `python -m unittest discover -s tests -p test_cli.py -v` 通过。由同一个 CLI 入口注入本地替身，补搜后通过和直接弃答均返回成功退出码、打印正确业务状态，并生成不同目录；回读两题的会话 ID、事件、答案及摘要均符合预期。本地相关回归共 77 项通过。
+
+### 2026-12-05：正式单题入口的 TraceStore 落盘验收
+
+- 从 MedAgent 目录执行 `python -m unittest discover -s tests -p test_run_question_trace.py -v`。回读 `manifest.json`、`events.jsonl`、`answer.json` 和 `summary.json`，确认补搜后通过、直接弃答与补搜用尽均按预期落盘。只有已验证答案写入答案文件，摘要保留最终状态、原因和搜索次数。
+- 验收发现旧调用未传两个新增参数时会报错，已补上 `None` 默认值。正式入口旧验收脚本复跑通过，相关本地单测共 76 项通过。本轮使用本地替身。
+- 加入 `planner_session_id` 后，重跑 `python -m unittest discover -s tests -p test_run_question_trace.py -v`。通过、直接弃答和补搜用尽三条路径的清单值均与 Planner 实际收到的会话 ID 一致，76 项本地单测复跑通过。
+- 清单中的 `verifier_session_id` 与 `EvidenceVerifier` 实际传给本地替身的 ID 一致，补搜前后两次使用同一个值。验收覆盖单题落盘的三条结果路径，本地回归共 76 项通过。
 
 ### 2026-12-03：正式单题入口验收与弃答日志复测
 

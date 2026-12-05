@@ -163,6 +163,9 @@ def run_question(
         planner_timeout_s: float,
         searchagent: SearchAgent,
         verifier: Verifier,
+        verifier_session_id: str | None = None,
+        trace_store: TraceStore | None = None,
+        run_id: str | None = None,
 ) -> SearchCycleResult:
     """调用 Planner，并执行 SEARCH 路线的搜索与验证。
 
@@ -175,13 +178,16 @@ def run_question(
         planner_timeout_s: Planner 调用的超时秒数。
         searchagent: 执行检索并生成候选答案的搜索组件。
         verifier: 审查每轮候选答案和证据的验证组件。
+        verifier_session_id: 与 verifier 使用的相同会话 ID，用于写入清单。
+        trace_store: 可选的单题运行记录器。
+        run_id: 启用记录时使用的运行 ID。
 
     Output:
         SearchCycleResult: 搜索循环的最终结果，包含状态、搜索结果、
         最后一次验证结果、尝试次数和结束原因。
     """
 
-    # 调用planner进行规划
+    # region Planner 规划与路由校验
     plan = plan_request(
         question=question,
         safety=safety,
@@ -192,11 +198,47 @@ def run_question(
 
     if plan.route is not Route.SEARCH:
         raise NotImplementedError(f"Route {plan.route.value} is not wired yet")
+    # endregion
 
-    return run_search_cycle(
+    # region 初始化运行记录与会话清单
+    if trace_store is not None:
+        manifest: dict[str, object] = {
+            "run_id": run_id,
+            "planner_session_id": planner_session_id,
+        }
+        if verifier_session_id is not None:
+            manifest["verifier_session_id"] = verifier_session_id
+        trace_store.start(manifest)
+    # endregion
+
+    # region 执行检索、验证与补搜
+    result = run_search_cycle(
         question=question,
         instruction=instruction,
         searchagent=searchagent,
         verifier=verifier,
         initial_search_hint=plan.search_query,
+        trace_store=trace_store,
+        run_id=run_id,
     )
+    # endregion
+
+    # region 保存最终答案与运行摘要
+    if trace_store is not None:
+        # 只有通过验证的候选答案才写入最终答案。
+        answer_text = (
+            result.search.candidate_answer
+            if result.status is CycleStatus.VERIFIED
+            else ""
+        )
+        trace_store.finish({
+            "answer": {"text": answer_text},
+            "summary": {
+                "status": result.status.value,
+                "reason": result.reason,
+                "attempts": result.attempts,
+            },
+        })
+    # endregion
+
+    return result

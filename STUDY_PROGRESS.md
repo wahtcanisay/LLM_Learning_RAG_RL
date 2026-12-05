@@ -2641,3 +2641,14 @@ User requested pause until 2026-10-28 03:00 Asia/Shanghai. Packet 1 released 4; 
 
 - CMD 恢复，正式入口 `run_question()` 的 `SEARCH` 路径已用本地替身验收，Planner 提示进入首轮搜索，补搜后返回 `VERIFIED`。相关既有单测 48 项通过。弃答专项发现普通 `RETRY` 重复记录同一序号的问题，下一步把 `ABSTAINED` 移入次数耗尽的分支。命令和结果见 `MedAgent/PROGRESS.md`。
 - 修正记录位置后，两条弃答路径均通过落盘复验，另外 35 项相关单测和正式入口的本地替身复验通过。下一步在正式单题入口保存最终结果。
+
+## 2026-12-05：MedAgent 正式入口落盘验收
+
+- `run_question()` 通过补搜后通过、直接弃答、补搜用尽的四份记录文件回读验收。补齐 TraceStore 两个可选参数的默认值后，旧调用复验通过，本地相关单测 76 项通过。下一步把实际 Planner 会话 ID 记录进单题清单。命令与结果见 `MedAgent/PROGRESS.md`。
+- `planner_session_id` 已通过清单回读验收。下一步关联同一道题的 Verifier 会话 ID。
+- Planner 和 Verifier 的会话 ID 已在同一清单通过验收，补搜前后的 Verifier ID 一致。下一块合并完成 SEARCH 的正式单题命令行入口，先用本地替身验收完整调用和落盘。
+
+## 2026-12-05：MedAgent 单题 CLI 验收
+
+- 修正 CLI 的 `--question` 拼写，使用本地替身验收补搜后通过与直接弃答，回读到两套独立运行记录。相关本地回归 77 项通过。直接启动时仍缺正式的 `make_services`。下一块是依赖装配和后端生命周期。命令与结果见 `MedAgent/PROGRESS.md`。
+- `make_search_service()` 已由正式 CLI 经本地 DSH 与假端点验收。补搜复用 Verifier 会话，清单可定位两份角色日志。搜索异常的资源关闭专项与共 78 项本地回归通过。下一块接正式命令的运行配置和本地 3B/BM25。命令与结果见 `MedAgent/PROGRESS.md`。

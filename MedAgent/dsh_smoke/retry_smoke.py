@@ -3,21 +3,15 @@
 import argparse
 import json
 import os
-from contextlib import closing
+from functools import partial
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from uuid import uuid4
 
-from medagent.contracts import (
-    CycleStatus, Evidence, RiskLevel, Route, SafetyResult, SearchResult, VerificationVerdict,
-)
-from medagent.planning import plan_request
+from medagent.cli import main as run_cli, make_search_service
+from medagent.contracts import Evidence, RiskLevel, SafetyResult, SearchResult
 from medagent.prompts import PLANNER_SYSTEM_PROMPT, VERIFIER_SYSTEM_PROMPT
-from medagent.role_runner import RoleRunner, create_backend
-from medagent.trace import TraceStore, replay
-from medagent.verification import EvidenceVerifier
-from medagent.workflow import run_search_cycle
+from medagent.trace import replay
 
 from .fake_deepseek_server import Server, State
 from .session_smoke import message_text
@@ -53,25 +47,14 @@ def reply(request):
     return json.dumps(RETRY if latest == payload(0) else PASS)
 
 
-def run_cycle(config, session_id, initial_search_hint, trace_store, run_id):
-    def search(task):
-        is_retry = task.attempt == 1
-        expected_hint = RETRY["retry_query_hint"] if is_retry else PLAN["search_query"]
-        expected_feedback = tuple(RETRY["failure_codes"]) if is_retry else None
-        assert task.query == f"{INSTRUCTION}\nQuestion: {QUESTION}\nSearch hint: {expected_hint}"
-        assert task.verifier_feedback == expected_feedback
-        current = payload(task.attempt)
-        return SearchResult(task.attempt, current["candidate_answer"], [Evidence(current["evidence"][0])], None)
-
-    with closing(create_backend(config=config, system_prompt=VERIFIER_SYSTEM_PROMPT)) as backend:
-        # The smoke cycle owns DSH. Each RoleRunner turn only borrows it.
-        borrowed_backend = SimpleNamespace(run=backend.run, close=lambda: None)
-        runner = RoleRunner(config, backend_factory=lambda **_: borrowed_backend)
-        verifier = EvidenceVerifier(question=QUESTION, runner=runner, session_id=session_id, timeout_s=25)
-        return run_search_cycle(
-            QUESTION, INSTRUCTION, SimpleNamespace(run=search), verifier, initial_search_hint=initial_search_hint,
-            trace_store=trace_store, run_id=run_id,
-        )
+def search(task):
+    is_retry = task.attempt == 1
+    expected_hint = RETRY["retry_query_hint"] if is_retry else PLAN["search_query"]
+    expected_feedback = tuple(RETRY["failure_codes"]) if is_retry else None
+    assert task.query == f"{INSTRUCTION}\nQuestion: {QUESTION}\nSearch hint: {expected_hint}"
+    assert task.verifier_feedback == expected_feedback
+    current = payload(task.attempt)
+    return SearchResult(task.attempt, current["candidate_answer"], [Evidence(current["evidence"][0])], None)
 
 
 def main():
@@ -82,12 +65,8 @@ def main():
     out.mkdir(parents=True)
     workspace.mkdir()
     capture = out / "requests.jsonl"
-    run_id = uuid4().hex
-    trace_store = TraceStore(out / "traces")
-    trace_store.start({"run_id": run_id, "provider": "fake_loopback"})
-    planner_session_id = f"{run_id}-planner"
-    verifier_session_id = f"{run_id}-verifier"
     home = out / "dsh-home"
+    trace_root = out / "traces"
 
     with Server(("127.0.0.1", 0), State("normal", capture, 0, response=reply)) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -101,20 +80,33 @@ def main():
                 "base_url": f"http://127.0.0.1:{server.server_port}/v1",
                 "api_key": "fake-smoke-key",
             }
-            planner = RoleRunner(config, backend_factory=create_backend)
-            safety = SafetyResult(RiskLevel.LOW, (), "smoke")
-            plan = plan_request(QUESTION, safety, planner, planner_session_id, 25)
-            assert plan.route is Route.SEARCH
-            result = run_cycle(config, verifier_session_id, plan.search_query, trace_store, run_id)
+            service_factory = partial(
+                make_search_service,
+                dsh_config=config,
+                build_search_agent=lambda: SimpleNamespace(run=search),
+                safety=SafetyResult(RiskLevel.LOW, (), "smoke"),
+                instruction=INSTRUCTION,
+                timeout_s=25,
+            )
+            exit_code = run_cli(
+                ["run", "--question", QUESTION, "--out", str(trace_root)], make_services=service_factory,
+            )
         finally:
             server.shutdown()
             thread.join()
 
-    assert (result.status, result.attempts) == (CycleStatus.VERIFIED, 2)
-    assert result.verification.verdict is VerificationVerdict.PASS
-    assert result.search.candidate_answer == payload(1)["candidate_answer"]
-    run_dir = out / "traces" / run_id
-    events = replay(run_dir).events
+    assert exit_code == 0
+    (run_dir,) = trace_root.iterdir()
+    saved = replay(run_dir)
+    assert saved.answer == {"text": payload(1)["candidate_answer"]}
+    assert saved.summary == {"status": "VERIFIED", "reason": "verified", "attempts": 2}
+    run_id = run_dir.name
+    planner_session_id = f"{run_id}-planner"
+    verifier_session_id = f"{run_id}-verifier"
+    assert saved.manifest["run_id"] == run_id
+    assert saved.manifest["planner_session_id"] == planner_session_id
+    assert saved.manifest["verifier_session_id"] == verifier_session_id
+    events = saved.events
     assert [(e["run_id"], e["sequence"], e["actor"], e["state_before"], e["state_after"])
             for e in events] == [
         (run_id, "verifier-1", "Verifier", "VERIFYING", "RETRYING"),
@@ -138,17 +130,18 @@ def main():
         sessions_dir = Path(prefix + str(sessions_dir).removeprefix("\\\\"))
     sessions = list(sessions_dir.rglob("*.jsonl"))
     assert len(sessions) == 2
+    assert {session.parent.name for session in sessions} == {planner_session_id, verifier_session_id}
 
     report = {
         "planner_session_id": planner_session_id,
         "verifier_session_id": verifier_session_id,
-        "planner_route": plan.route.value,
+        "planner_route": PLAN["route"],
         "planner_hint_reached_search": True,
         "role_messages_isolated": True,
-        "attempts": result.attempts,
+        "attempts": saved.summary["attempts"],
         "requests": len(requests),
         "durable_session_logs": len(sessions),
-        "verdicts": ["RETRY", result.verification.verdict.value],
+        "verdicts": ["RETRY", PASS["verdict"]],
         "verifier_trace_states": [e["state_after"] for e in events],
         "trace_path": (run_dir / "events.jsonl").relative_to(out).as_posix(),
         "retry_hint_reached_search": True,
